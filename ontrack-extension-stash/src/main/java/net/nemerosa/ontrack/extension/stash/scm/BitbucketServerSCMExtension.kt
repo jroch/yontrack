@@ -322,23 +322,30 @@ class BitbucketServerSCMExtension(
             // Waits for the PR checks to be OK
             val autoApprovalTimeoutMillis = settings.autoMergeTimeout
             val autoApprovalIntervalMillis = settings.autoMergeInterval
-            val merged = runBlocking {
-                withTimeoutOrNull(timeMillis = autoApprovalTimeoutMillis) {
-                    while (!client.isPRMergeable(repo, prId)) {
-                        delay(autoApprovalIntervalMillis)
-                    }
-                    true // PR has become mergeable
-                }
-            }
-            if (merged == null || !merged) {
+            // Waits for the PR to be mergeable, then merges it. If the target branch moved while the merge was
+            // being performed (another PR merged in the meantime), the PR is checked and merged again.
+            val merged = mergeWithRetryOnRace(
+                waitForMergeable = {
+                    runBlocking {
+                        withTimeoutOrNull(timeMillis = autoApprovalTimeoutMillis) {
+                            while (!client.isPRMergeable(repo, prId)) {
+                                delay(autoApprovalIntervalMillis)
+                            }
+                            true // PR has become mergeable
+                        }
+                    } == true
+                },
+                merge = {
+                    client.mergePR(
+                        repo,
+                        prId,
+                        message
+                    )
+                },
+            )
+            if (!merged) {
                 return client.getPR(repo, prId)?.status ?: SCMPullRequestStatus.UNKNOWN
             }
-            // Merges the PR
-            client.mergePR(
-                repo,
-                prId,
-                message
-            )
             // Deleting the source branch
             if (settings.autoDeleteBranch) {
                 client.deleteBranch(repo, from)
